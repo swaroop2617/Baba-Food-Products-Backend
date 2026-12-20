@@ -271,10 +271,10 @@ const placeOrderOnline = async (req, res) => {
   }
 };
 
-// All orders data for admin panel
+// All orders data for admin panel (oldest-first so client .reverse() shows newest first)
 const allOrders = async (req, res) => {
   try {
-    const rawOrders = await orderModel.find({}).sort({ date: -1 }).lean();
+    const rawOrders = await orderModel.find({}).sort({ date: 1 }).lean();
     const orders = rawOrders.map((o) => ({
       ...o,
       orderTime: o.orderTime || formatOrderTimeIST(o.date)

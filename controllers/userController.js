@@ -606,7 +606,7 @@ const registerAdminFcmToken = async (req, res) => {
     await adminDeviceModel.findOneAndUpdate(
       { token: fcmToken },
       { token: fcmToken, platform, updatedAt: new Date() },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     );
     res.json({ success: true });
   } catch (error) {
