@@ -1,6 +1,7 @@
 import userModel from "../models/userModel.js";
 import otpModel from "../models/otpModel.js";
 import enquiryModel from "../models/enquiryModel.js";
+import adminDeviceModel from "../models/adminDeviceModel.js";
 import bcrypt from "bcrypt";
 import crypto from "crypto";
 import jwt from "jsonwebtoken";
@@ -595,6 +596,25 @@ const resetPassword = async (req, res) => {
   }
 };
 
+const registerAdminFcmToken = async (req, res) => {
+  try {
+    const fcmToken = String(req.body?.fcmToken || '').trim();
+    const platform = String(req.body?.platform || 'android').trim();
+    if (!fcmToken) {
+      return res.json({ success: false, message: 'FCM token is required' });
+    }
+    await adminDeviceModel.findOneAndUpdate(
+      { token: fcmToken },
+      { token: fcmToken, platform, updatedAt: new Date() },
+      { upsert: true, new: true }
+    );
+    res.json({ success: true });
+  } catch (error) {
+    console.log(error);
+    res.json({ success: false, message: error.message });
+  }
+};
+
 export {
   loginUser,
   registerUser,
@@ -612,5 +632,6 @@ export {
   updateUserProfile,
   submitUserEnquiry,
   listEnquiries,
-  markEnquiriesSeen
+  markEnquiriesSeen,
+  registerAdminFcmToken
 };

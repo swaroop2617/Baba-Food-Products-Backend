@@ -4,6 +4,19 @@ import { cloudinary } from '../config/cloudinary.js';
 import crypto from 'crypto';
 import { broadcast } from '../utils/realtime.js';
 import { sendOrderStatusEmail } from '../utils/otpSender.js';
+import { notifyAdminNewOrder } from '../utils/pushNotifier.js';
+
+const formatOrderTimeIST = (timestamp) => {
+  const ts = Number(timestamp || Date.now());
+  return new Date(ts)
+    .toLocaleTimeString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true
+    })
+    .toUpperCase();
+};
 
 const notifyOrderStatus = async ({ order, status, req }) => {
   try {
@@ -150,6 +163,7 @@ const placeOrder = async (req, res) => {
     const deliveryCharge = getDeliveryCharge(itemsSubtotal);
     const finalAmount = Math.max(0, itemsSubtotal + deliveryCharge + COD_EXTRA_FEE - couponCheck.discount);
 
+    const now = Date.now();
     const orderData = {
       orderCode: generateOrderCode(),
       userId,
@@ -160,7 +174,8 @@ const placeOrder = async (req, res) => {
       discount: couponCheck.discount,
       paymentMethod: "COD",
       payment: false,
-      date: Date.now()
+      orderTime: formatOrderTimeIST(now),
+      date: now
     };
 
     const newOrder = new orderModel(orderData);
@@ -172,6 +187,7 @@ const placeOrder = async (req, res) => {
 
     broadcast('orders_updated');
     void notifyOrderStatus({ order: newOrder, status: 'Order Placed', req });
+    void notifyAdminNewOrder(newOrder);
     res.json({ success: true, message: "Order Placed Successfully" });
   } catch (error) {
     console.log(error);
@@ -218,6 +234,7 @@ const placeOrderOnline = async (req, res) => {
       { folder: "homebites_payments" }
     );
 
+    const now = Date.now();
     const orderData = {
       orderCode: generateOrderCode(),
       userId,
@@ -229,7 +246,8 @@ const placeOrderOnline = async (req, res) => {
       paymentMethod: "Online Payment",
       payment: false,
       paymentScreenshot: uploadResult.secure_url,
-      date: Date.now()
+      orderTime: formatOrderTimeIST(now),
+      date: now
     };
 
     const newOrder = new orderModel(orderData);
@@ -241,6 +259,7 @@ const placeOrderOnline = async (req, res) => {
 
     broadcast('orders_updated');
     void notifyOrderStatus({ order: newOrder, status: 'Order Placed', req });
+    void notifyAdminNewOrder(newOrder);
     res.json({
       success: true,
       message: "Payment Screenshot Uploaded & Order Placed!",
@@ -255,7 +274,11 @@ const placeOrderOnline = async (req, res) => {
 // All orders data for admin panel
 const allOrders = async (req, res) => {
   try {
-    const orders = await orderModel.find({});
+    const rawOrders = await orderModel.find({}).sort({ date: -1 }).lean();
+    const orders = rawOrders.map((o) => ({
+      ...o,
+      orderTime: o.orderTime || formatOrderTimeIST(o.date)
+    }));
     res.json({ success: true, orders });
   } catch (error) {
     console.log(error);

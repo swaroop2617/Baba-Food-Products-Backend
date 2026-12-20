@@ -1,5 +1,6 @@
 import cateringModel from '../models/cateringModel.js';
 import { broadcast } from '../utils/realtime.js';
+import { notifyAdminNewEvent } from '../utils/pushNotifier.js';
 
 const submitCateringInquiry = async (req, res) => {
   try {
@@ -24,6 +25,7 @@ const submitCateringInquiry = async (req, res) => {
 
     await inquiry.save();
     broadcast('catering_updated');
+    void notifyAdminNewEvent(inquiry);
     res.json({ success: true, message: 'Catering inquiry saved!', inquiry });
   } catch (error) {
     console.log(error);

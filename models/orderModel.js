@@ -13,6 +13,7 @@ const orderSchema = new mongoose.Schema(
     paymentMethod: { type: String, required: true },
     payment: { type: Boolean, required: true, default: false },
     paymentScreenshot: { type: String, default: "" },
+    orderTime: { type: String, default: "" },
     date: { type: Number, required: true }
   },
   {

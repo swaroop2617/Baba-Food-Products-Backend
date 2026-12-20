@@ -17,7 +17,8 @@ import {
   updateUserProfile,
   submitUserEnquiry,
   listEnquiries,
-  markEnquiriesSeen
+  markEnquiriesSeen,
+  registerAdminFcmToken
 } from "../controllers/userController.js";
 import auth from "../middleware/auth.js";
 import adminAuth from "../middleware/adminAuth.js";
@@ -42,5 +43,6 @@ userRouter.post('/update-profile', auth, upload.single('image'), updateUserProfi
 userRouter.post('/enquiry', auth, submitUserEnquiry);
 userRouter.post('/enquiries/list', adminAuth, listEnquiries);
 userRouter.post('/enquiries/mark-seen', adminAuth, markEnquiriesSeen);
+userRouter.post('/admin-fcm-token', adminAuth, registerAdminFcmToken);
 
 export default userRouter;
