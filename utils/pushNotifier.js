@@ -100,7 +100,10 @@ export const sendAdminPushNotification = async ({ title, body, data = {} }) => {
 
     const devices = await adminDeviceModel.find({}).lean();
     const tokens = devices.map((d) => d.token).filter(Boolean);
-    if (tokens.length === 0) return;
+    if (tokens.length === 0) {
+      console.warn('[PUSH] No registered admin device tokens found in DB.');
+      return;
+    }
 
     const stringData = Object.fromEntries(
       Object.entries(data).map(([k, v]) => [k, String(v ?? '')])
@@ -119,16 +122,20 @@ export const sendAdminPushNotification = async ({ title, body, data = {} }) => {
           sound: 'default',
           defaultSound: true,
           defaultVibrateTimings: true,
-          icon: 'ic_launcher',
           color: '#8B2E1E'
         }
       },
       data: stringData
     });
 
+    console.log(
+      `[PUSH] "${title}" -> tokens=${tokens.length}, success=${response.successCount}, failure=${response.failureCount}`
+    );
+
     const invalidTokens = [];
     response.responses.forEach((resp, idx) => {
       if (!resp.success) {
+        console.error('[PUSH] Delivery error:', resp.error?.code, resp.error?.message);
         const code = resp.error?.code || '';
         if (
           code === 'messaging/registration-token-not-registered' ||
