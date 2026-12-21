@@ -11,38 +11,116 @@ export const normalizePhone = (raw = "") => {
   return digits;
 };
 
-const createMailTransporter = () => {
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
+const createSmtpTransporter = (portOverride = null) => {
+  const user = (process.env.SMTP_USER || "").trim();
+  const pass = (process.env.SMTP_PASS || "").replace(/\s+/g, "");
   if (!user || !pass) return null;
+
+  const host = (process.env.SMTP_HOST || "smtp.gmail.com").trim();
+  const port = portOverride || Number(process.env.SMTP_PORT || 587);
+  const secure = portOverride ? portOverride === 465 : process.env.SMTP_SECURE === "true" || port === 465;
 
   return {
     user,
-    transporter: nodemailer.createTransport(
-      process.env.SMTP_HOST
-        ? {
-            host: process.env.SMTP_HOST,
-            port: Number(process.env.SMTP_PORT || 587),
-            secure: process.env.SMTP_SECURE === "true",
-            auth: { user, pass }
-          }
-        : {
-            service: "gmail",
-            auth: { user, pass }
-          }
-    )
+    transporter: nodemailer.createTransport({
+      host,
+      port,
+      secure,
+      family: 4,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000,
+      auth: { user, pass }
+    })
   };
 };
 
+const sendViaHttpsIfConfigured = async ({ to, replyTo, subject, text, html }) => {
+  const webhookUrl = (process.env.MAIL_WEBHOOK_URL || "").trim();
+  if (webhookUrl) {
+    const resp = await fetch(webhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ to, replyTo, subject, text, html })
+    });
+    if (!resp.ok) {
+      throw new Error(`MAIL_WEBHOOK_URL HTTP ${resp.status}`);
+    }
+    return { messageId: "https-webhook" };
+  }
+
+  const brevoKey = (process.env.BREVO_API_KEY || "").trim();
+  const senderEmail = (process.env.SMTP_USER || "").trim();
+  if (brevoKey && senderEmail) {
+    const resp = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: {
+        "accept": "application/json",
+        "api-key": brevoKey,
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({
+        sender: { name: "Baba Food Products", email: senderEmail },
+        to: [{ email: to }],
+        replyTo: replyTo ? { email: replyTo } : undefined,
+        subject,
+        htmlContent: html,
+        textContent: text
+      })
+    });
+    if (!resp.ok) {
+      const body = await resp.text().catch(() => "");
+      throw new Error(`Brevo API ${resp.status}: ${body}`);
+    }
+    const data = await resp.json().catch(() => ({}));
+    return { messageId: data.messageId || "brevo-api" };
+  }
+
+  return null;
+};
+
+const deliverMail = async (mailOptions) => {
+  const httpsRes = await sendViaHttpsIfConfigured(mailOptions);
+  if (httpsRes) return httpsRes;
+
+  const primary = createSmtpTransporter();
+  if (!primary) {
+    throw new Error("Email service is not configured (missing SMTP_USER / SMTP_PASS or MAIL_WEBHOOK_URL).");
+  }
+
+  try {
+    return await primary.transporter.sendMail({
+      from: mailOptions.from || `"Baba Food Products" <${primary.user}>`,
+      ...mailOptions
+    });
+  } catch (err) {
+    // If default port 587 fails/times out on cloud host, retry 465 SSL over IPv4
+    if (!process.env.SMTP_HOST && !process.env.SMTP_PORT) {
+      const fallback = createSmtpTransporter(465);
+      return await fallback.transporter.sendMail({
+        from: mailOptions.from || `"Baba Food Products" <${fallback.user}>`,
+        ...mailOptions
+      });
+    }
+    throw err;
+  }
+};
+
+const isMailConfigured = () => {
+  return Boolean(
+    (process.env.MAIL_WEBHOOK_URL || "").trim() ||
+    ((process.env.BREVO_API_KEY || "").trim() && (process.env.SMTP_USER || "").trim()) ||
+    ((process.env.SMTP_USER || "").trim() && (process.env.SMTP_PASS || "").trim())
+  );
+};
+
 export const sendEmailOtp = async ({ email, otp }) => {
-  const mailer = createMailTransporter();
-  if (!mailer) {
+  if (!isMailConfigured()) {
     return { sent: false, error: "Email service is not configured (missing SMTP_USER / SMTP_PASS)." };
   }
 
   try {
-    await mailer.transporter.sendMail({
-      from: `"Baba Food Products" <${mailer.user}>`,
+    await deliverMail({
       to: email,
       subject: `${otp} is your Baba Food Products verification OTP`,
       html: `
@@ -59,6 +137,7 @@ export const sendEmailOtp = async ({ email, otp }) => {
 
     return { sent: true };
   } catch (err) {
+    console.error("[MAIL ERROR] OTP:", err.message);
     return { sent: false, error: err.message };
   }
 };
@@ -173,12 +252,12 @@ export const sendOrderStatusEmail = async ({
   frontendUrl,
 }) => {
   if (!userEmail) return { sent: false, error: "No recipient email." };
-  const mailer = createMailTransporter();
-  if (!mailer) {
+  if (!isMailConfigured()) {
     console.log(`[ORDER EMAIL SKIPPED - NO SMTP] ${status} -> ${userEmail} (${order?.orderCode || order?._id})`);
     return { sent: false, error: "SMTP not configured." };
   }
 
+  const senderEmail = (process.env.SMTP_USER || "").trim();
   const orderCode =
     order?.orderCode || `HB-${String(order?._id || "").slice(-6).toUpperCase()}`;
   const siteUrl = (process.env.FRONTEND_URL || frontendUrl || "https://mvx4xlkm-5173.inc1.devtunnels.ms").replace(/\/+$/, "");
@@ -191,9 +270,8 @@ export const sendOrderStatusEmail = async ({
     .join(", ");
 
   try {
-    const info = await mailer.transporter.sendMail({
-      from: `"Baba Food Products" <${mailer.user}>`,
-      replyTo: mailer.user,
+    const info = await deliverMail({
+      replyTo: senderEmail || undefined,
       to: userEmail,
       subject: copy.subject,
       text: `${copy.heading}\n\nStatus: ${status || order?.status || "Order Placed"}\nOrder ID: ${orderCode}\nTotal: Rs. ${order?.amount || 0}\n\n${copy.message}\n\nTrack your order: ${ordersUrl}`,
@@ -265,15 +343,15 @@ export const sendOrderStatusEmail = async ({
 };
 
 export const sendEnquiryEmail = async ({ fromName, fromEmail, fromPhone, message, toEmail = "abhisheksikaravi@gmail.com" }) => {
-  const mailer = createMailTransporter();
-  if (!mailer) {
+  if (!isMailConfigured()) {
     console.log(`[USER ENQUIRY] From: ${fromName} <${fromEmail}> (${fromPhone}) | To: ${toEmail} | Message: ${message}`);
     return { sent: false, error: "Mail server not configured yet." };
   }
 
+  const senderEmail = (process.env.SMTP_USER || "").trim();
   try {
-    await mailer.transporter.sendMail({
-      from: `"${fromName} (via Baba Food Products)" <${mailer.user}>`,
+    await deliverMail({
+      from: senderEmail ? `"${fromName} (via Baba Food Products)" <${senderEmail}>` : undefined,
       to: toEmail,
       replyTo: fromEmail,
       subject: `Customer Doubt / Enquiry from ${fromName}`,
@@ -301,12 +379,12 @@ export const sendBackInStockEmail = async ({
   frontendUrl,
 }) => {
   if (!userEmail || !product) return { sent: false, error: "Missing recipient or product." };
-  const mailer = createMailTransporter();
-  if (!mailer) {
+  if (!isMailConfigured()) {
     console.log(`[BACK IN STOCK EMAIL SKIPPED - NO SMTP] ${product.name} -> ${userEmail}`);
     return { sent: false, error: "SMTP not configured." };
   }
 
+  const senderEmail = (process.env.SMTP_USER || "").trim();
   const siteUrl = (
     process.env.FRONTEND_URL ||
     frontendUrl ||
@@ -319,9 +397,8 @@ export const sendBackInStockEmail = async ({
     : "Standard Pack";
 
   try {
-    const info = await mailer.transporter.sendMail({
-      from: `"Baba Food Products" <${mailer.user}>`,
-      replyTo: mailer.user,
+    const info = await deliverMail({
+      replyTo: senderEmail || undefined,
       to: userEmail,
       subject: `Back in Stock! ${product.name} is Available Now — Baba Food Products`,
       text: `Hi ${userName},\n\nGood news! ${product.name} (${product.category}) is available now starting at Rs. ${product.price}.\n\nView & order it here: ${productUrl}`,
